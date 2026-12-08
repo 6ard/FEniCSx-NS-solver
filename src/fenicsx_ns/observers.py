@@ -179,16 +179,16 @@ class VTXOutput(Observer) :
 
 class Snapshots(Observer):
     # Keeps the velocity and pressure of every `every`-th step, so one simulation can be viewed at different times.
-    # velocity(t) and pressure(t) return the stored solution closest to time t.
-    def __init__(self, every=10):
-        self.every = every
+    # velocity(t) and pressure(t) return the stored solution closest to time t. Steps before time start are skipped.
+    def __init__(self, every=10, start=None):
+        self.every, self.start = every, start
 
     def on_start(self, solver):
         self._u_h, self._p_h = solver.u_h, solver.p_h
         self.t, self._u, self._p = [], [], []
 
     def on_step(self, solver):
-        if (solver.step % self.every) == 0:
+        if (solver.step % self.every) == 0 and (self.start is None or solver.t >= self.start - 1e-12):
             self.t.append(solver.t)
             self._u.append(solver.u_h.x.array.copy())
             self._p.append(solver.p_h.x.array.copy())
@@ -207,6 +207,22 @@ class Snapshots(Observer):
 
     def time(self, t):
         return self._at(self._u_h, self._u, t)[1]
+
+    def save(self, path):
+        # Store the snapshots in a .npz file. Only valid in serial: the arrays are in this process's dof ordering.
+        np.savez(path, t=np.asarray(self.t), u=np.asarray(self._u), p=np.asarray(self._p))
+
+    @classmethod
+    def load(cls, path, V, Q):
+        # Snapshots saved by save(), for the spaces V and Q of the same mesh, created the same way
+        data = np.load(path)
+        snapshots = cls()
+        snapshots._u_h, snapshots._p_h = fem.Function(V, name="Velocity"), fem.Function(Q, name="Pressure")
+        snapshots.t, snapshots._u, snapshots._p = list(data["t"]), list(data["u"]), list(data["p"])
+        if snapshots._u and snapshots._u[0].size != V.dofmap.index_map.size_local * V.dofmap.index_map_bs \
+                + V.dofmap.index_map.num_ghosts * V.dofmap.index_map_bs:
+            raise ValueError(f"{path} does not match the velocity space; delete it to run the simulation again")
+        return snapshots
 
 class DragLift(Observer):
     # Drag and lift coefficients C = 2 F / (rho U_mean^2 D) of the force F the fluid exerts on the facets with this marker.

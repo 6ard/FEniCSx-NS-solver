@@ -33,13 +33,16 @@ class TaylorGreenExact(ExactSolution):
 
 class TaylorGreenCase(Case):
     # outlet: Weak condition class (DoNothing or TrueDoNothing) on x = L, None for Dirichlet on the whole boundary
-    def __init__(self, N, fluid_params, U0, wave_number, outlet=DoNothing):
+    # cell_type: triangles (default) give P2/P1 Taylor-Hood elements, as in the DFG and annulus cases;
+    #            mesh.CellType.quadrilateral gives Q2/Q1
+    def __init__(self, N, fluid_params, U0, wave_number, outlet=DoNothing, cell_type=mesh.CellType.triangle):
         super().__init__(fluid_params)
         self.N, self.L, self.outlet = N, 2 * np.pi / wave_number, outlet
+        self.cell_type = cell_type
         self.exact = TaylorGreenExact(self.fluid_params, U0, wave_number)
 
     def create_mesh(self):
-        msh = create_box_mesh((0,) * 2, (self.L,) * 2, (self.N,) * 2, mesh.CellType.quadrilateral)
+        msh = create_box_mesh((0,) * 2, (self.L,) * 2, (self.N,) * 2, self.cell_type)
         return msh, tag_exterior_facets(msh, WALL, {OUTLET: lambda x: np.isclose(x[0], self.L)} if self.outlet else None) 
 
     def boundary_conditions(self, V, Q, facet_tags):

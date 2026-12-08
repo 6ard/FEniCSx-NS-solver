@@ -34,13 +34,16 @@ class EthierSteinmanExact(ExactSolution):
 
 class EthierSteinmanCase(Case):
     # outlet: Weak condition class (DoNothing or TrueDoNothing) on x = L, None for Dirichlet on the whole boundary
-    def __init__(self, N, fluid_params, a, d, outlet=DoNothing):
+    # cell_type: tetrahedrons (default) give P2/P1 Taylor-Hood elements, as in the DFG and annulus cases;
+    #            mesh.CellType.hexahedron gives Q2/Q1
+    def __init__(self, N, fluid_params, a, d, outlet=DoNothing, cell_type=mesh.CellType.tetrahedron):
         super().__init__(fluid_params)
         self.N, self.L, self.outlet = N, 1, outlet
+        self.cell_type = cell_type
         self.exact = EthierSteinmanExact(self.fluid_params, a, d)
 
     def create_mesh(self):
-        msh = create_box_mesh((-self.L,) * 3, (self.L,) * 3, (self.N,) * 3, mesh.CellType.hexahedron)
+        msh = create_box_mesh((-self.L,) * 3, (self.L,) * 3, (self.N,) * 3, self.cell_type)
         return msh, tag_exterior_facets(msh, WALL, {OUTLET: lambda x: np.isclose(x[0], self.L)} if self.outlet else None)
 
     def boundary_conditions(self, V, Q, facet_tags):

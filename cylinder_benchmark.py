@@ -12,7 +12,7 @@ import sys
 import numpy as np
 import matplotlib.pyplot as plt
 
-from fenicsx_ns import NavierStokesSolver, Progress, TimeParameters, TimeScheme
+from fenicsx_ns import NavierStokesSolver, Progress, TimeParameters, TimeScheme, style
 from fenicsx_ns.cases.dfg_cylinder import DFGCylinderCase, CYLINDER
 from fenicsx_ns.observers import DragLift, PressureDifference
 
@@ -26,14 +26,8 @@ LABELS = {"C_D": "Drag coefficient $C_D$", "C_L": "Lift coefficient $C_L$", "dp"
           "C_D_max": "max $C_D$", "C_D_min": "min $C_D$", "C_L_max": "max $C_L$", "C_L_min": "min $C_L$",
           "St": "Strouhal number", "t_C_D_max": "$t$(max $C_D$)", "t_C_L_max": "$t$(max $C_L$)", "dp_end": "$\\Delta p(t=8)$"}
 
-SOLVER, PUBLISHED = "#2a78d6", "#eb6834" # One colour per source, in every figure
-INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
-
-plt.rcParams.update({"figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
-                     "axes.edgecolor": GRID, "axes.labelcolor": MUTED, "text.color": INK,
-                     "xtick.color": MUTED, "ytick.color": MUTED, "grid.color": GRID,
-                     "axes.grid": True, "axes.axisbelow": True, "axes.spines.top": False, "axes.spines.right": False,
-                     "lines.linewidth": 2, "legend.frameon": False, "figure.dpi": 150})
+style.use() # The project style; SOLVER and PUBLISHED keep one colour per source in every figure
+SOLVER, PUBLISHED, MUTED = style.SOLVER, style.PUBLISHED, style.MUTED
 
 
 def run(variant):
@@ -82,8 +76,8 @@ def key_values(variant, history):
 
 def plot_history(variant, history, reference, title, xlabel="Time $t$", zoom=None):
     # C_D, C_L and dp over time, one panel each. zoom = {key: (ymin, ymax)} limits the y-axis of a panel.
-    fig, axes = plt.subplots(3, 1, figsize=(8, 7.5), sharex=True, layout="constrained")
-    fig.suptitle(title, x=0.01, ha="left", fontsize=12)
+    fig, axes = plt.subplots(3, 1, figsize=(style.TEXT_WIDTH, 6), sharex=True, layout="constrained")
+    fig.suptitle(title, x=0.01, ha="left")
 
     for ax, key in zip(axes, ("C_D", "C_L", "dp")):
         ax.plot(reference["t"], reference[key], color=PUBLISHED, label="Published (FeatFlow)")
@@ -96,7 +90,7 @@ def plot_history(variant, history, reference, title, xlabel="Time $t$", zoom=Non
     axes[-1].set_xlabel(xlabel)
     axes[-1].set_xlim(history["t"][0], history["t"][-1])
 
-    fig.savefig(f"{OUTPUT}/cylinder_{variant}.png")
+    style.save(fig, f"{OUTPUT}/cylinder_{variant}")
     return fig
 
 def plot_deviation(values):
@@ -106,23 +100,23 @@ def plot_deviation(values):
     deviation = [100 * (value - published) / abs(published) for _, _, value, published in rows]
     y = -np.arange(len(rows))
 
-    fig, ax = plt.subplots(figsize=(8, 0.42 * len(rows) + 1.2), layout="constrained")
-    fig.suptitle("Flow past a cylinder: deviation from the published values", x=0.01, ha="left", fontsize=12)
+    fig, ax = plt.subplots(figsize=(style.TEXT_WIDTH, 0.32 * len(rows) + 1.0), layout="constrained")
+    fig.suptitle("Flow past a cylinder: deviation from the published values", x=0.01, ha="left")
     ax.axvline(0, color=MUTED, linewidth=1)
     ax.hlines(y, 0, deviation, color=SOLVER, linewidth=2)
-    ax.plot(deviation, y, "o", color=SOLVER, markersize=8)
+    ax.plot(deviation, y, "o", color=SOLVER, markersize=5)
 
     reach = max(np.abs(deviation))
     for yi, d, (_, _, value, published) in zip(y, deviation, rows):
         ax.annotate(f"{d:+.2f} %   ({value:.4f} vs {published:.4f})", (max(d, 0), yi), xytext=(10, 0),
-                    textcoords="offset points", va="center", fontsize=9, color=MUTED)
+                    textcoords="offset points", va="center", fontsize=7, color=MUTED)
 
     ax.set_yticks(y, [f"{variant}   {LABELS[key]}" for variant, key, _, _ in rows])
     ax.set_xlim(-1.15 * reach, 2.6 * reach)
     ax.set_xlabel("Deviation from the published value [%]")
     ax.grid(axis="y", visible=False)
 
-    fig.savefig(f"{OUTPUT}/cylinder_deviation.png")
+    style.save(fig, f"{OUTPUT}/cylinder_deviation")
     return fig
 
 

@@ -1,0 +1,35 @@
+# Conda environment for the FEniCSx Navier-Stokes solver.
+#
+# Create:   conda env create -f environment.yml
+# Use:      conda activate fenicsx
+# Update:   conda env update -f environment.yml --prune
+#
+# The environment must be activated before running: DOLFINx compiles the forms to C at run time and the
+# C compiler (c-compiler) is only on PATH when the environment is active.
+name: fenicsx
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  # FEniCSx, with real-valued PETSc (MUMPS is the default direct solver) and MPI
+  - fenics-dolfinx=0.11
+  - petsc=*=real*
+  - mpich
+  - c-compiler
+  # Meshing (DFG cylinder) and plotting
+  - python-gmsh
+  - matplotlib
+  - pyvista
+  - imageio
+  # Notebook, with interactive PyVista plots
+  - jupyterlab
+  - ipykernel
+  - ipywidgets
+  - trame
+  - trame-vtk
+  - trame-vuetify
+  # This package (src/fenicsx_ns), installed in editable mode
+  - pip
+  - setuptools>=64
+  - pip:
+      - -e .

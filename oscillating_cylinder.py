@@ -13,16 +13,14 @@ import sys
 
 import numpy as np
 import matplotlib.pyplot as plt
-import pyvista as pv
 
 from fenicsx_ns import (NavierStokesSolver, Progress, Snapshots, StabilizationParameters, TimeParameters, TimeScheme,
-                        VTXOutput)
+                        VTXOutput, style)
 from fenicsx_ns.cases.dfg_cylinder import OscillatingCylinderCase, CYLINDER
 from fenicsx_ns.observers import DragLift, PressureDifference
-from fenicsx_ns.plotting import plot_snapshots
+from make_figures import time_series_figure # Also applies the project style and renders off screen
 
 OUTPUT = "output_oscillating"
-pv.OFF_SCREEN = True # Render the snapshots to files instead of a window
 
 
 if __name__ == "__main__":
@@ -41,8 +39,10 @@ if __name__ == "__main__":
 
     # The same simulation at different times: three during outflow through the open boundary, three during inflow
     times = case.period * np.array([1, 2, 3, 5, 6, 7]) / 8
-    plot_snapshots(snapshots, times, "velocity", clim=(0, 1.5 * case.U_max)).screenshot(f"{OUTPUT}/velocity.png")
-    plot_snapshots(snapshots, times, "pressure").screenshot(f"{OUTPUT}/pressure.png")
+    title = f"Oscillating flow past a cylinder, backflow stabilization {backflow:g}"
+    time_series_figure(snapshots, times, "Velocity", "speed", f"{title}: speed", f"{OUTPUT}/velocity",
+                       clim=(0, 1.5 * case.U_max), streamlines="Velocity")
+    time_series_figure(snapshots, times, "Pressure", "pressure", f"{title}: pressure", f"{OUTPUT}/pressure")
 
     t = np.asarray(forces.history["t"])
     series = [("Inflow velocity $U(t)$", [case.inflow_amplitude(ti) for ti in t]),
@@ -50,12 +50,12 @@ if __name__ == "__main__":
               ("Lift coefficient $C_L$", forces.history["C_L"]),
               ("Pressure difference $\\Delta p$", pressure.history["dp"])]
 
-    fig, axes = plt.subplots(len(series), 1, figsize=(8, 9), sharex=True, layout="constrained")
-    fig.suptitle(f"Oscillating flow past a cylinder, backflow stabilization {backflow:g}")
+    fig, axes = plt.subplots(len(series), 1, figsize=(style.TEXT_WIDTH, 6.5), sharex=True, layout="constrained")
+    fig.suptitle(title, x=0.01, ha="left")
     for ax, (label, values) in zip(axes, series):
-        ax.plot(t, values)
-        ax.axvline(case.period / 2, color="gray", linestyle="--", linewidth=1) # The flow reverses here
+        ax.plot(t, values, color=style.SOLVER)
+        ax.axvline(case.period / 2, color=style.MUTED, linestyle="--", linewidth=1) # The flow reverses here
         ax.set_ylabel(label)
-        ax.grid()
     axes[-1].set_xlabel("Time $t$")
-    fig.savefig(f"{OUTPUT}/forces.png")
+    axes[-1].set_xlim(t[0], t[-1])
+    style.save(fig, f"{OUTPUT}/forces")
