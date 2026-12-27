@@ -50,8 +50,10 @@ class DoNothing(Weak):
         return mu * ufl.grad(u)
 
     def bilinear_form(self, u, v, n, ds, mu):
-        # 2 mu eps(u) : eps(v) also leaves mu grad(u)^T n on the boundary; remove it
-        return -mu * ufl.inner(ufl.dot(ufl.grad(u).T, n), v) * ds(self.marker)
+        # 2 mu eps(u) : eps(v) also leaves mu grad(u)^T n on the boundary; remove it.
+        # The div(u) term is zero for the exact solution, but keeps the form symmetric and coercive (L2 rate 3, not 2)
+        return (-mu * ufl.inner(ufl.dot(ufl.grad(u).T, n), v) * ds(self.marker)
+                + mu * ufl.div(u) * ufl.dot(v, n) * ds(self.marker))
 
 
 class DirichletVelocity(Strong):

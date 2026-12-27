@@ -2,12 +2,13 @@
 #
 # The report figures of every case, in one style (src/fenicsx_ns/style.py), as PNG and PDF in output_figures/.
 #
-# Usage: python make_figures.py [case ...]     cases: taylor-green ethier-steinman dfg-2D-1 dfg-2D-2 dfg-2D-3 oscillating
+# Usage: python make_figures.py [case ...]     cases: taylor-green ethier-steinman dfg-2D-1 dfg-2D-2 dfg-2D-3 oscillating annulus annulus-profiles meshes
 # Each simulation is stored in output_figures/cache/ and reused, so changing a figure only redraws it; delete the
 # .npz file to run the simulation again. Run in serial (the cache is in the dof ordering of one process).
 
 import os
 import sys
+from fractions import Fraction
 
 import numpy as np
 import pyvista as pv
@@ -19,7 +20,9 @@ from fenicsx_ns import plotting as fp
 from fenicsx_ns.cases.dfg_cylinder import DFGCylinderCase, OscillatingCylinderCase
 from fenicsx_ns.cases.ethier_steinman import EthierSteinmanCase
 from fenicsx_ns.cases.taylor_green import TaylorGreenCase
+from fenicsx_ns.cases.annulus import AnnulusCase
 from fenicsx_ns.solvers.navier_stokes import t_h_space
+from dolfinx import geometry
 
 OUTPUT = "output_figures"
 CACHE = f"{OUTPUT}/cache"
@@ -107,14 +110,15 @@ def ethier_steinman():
     style.save(fig, f"{OUTPUT}/ethier_steinman_error")
 
 
-def showcase_3d(grid, title, name, *, points=None, n=6, camera="iso", cut=None):
+def showcase_3d(grid, title, name, *, points=None, n=6, camera="iso", cut=None, cells=False, solids=()):
     # A 3D flow in two views: the speed on a cut-away view, and arrows along the velocity coloured by the speed.
-    # Nothing here depends on the geometry, so the annulus can use it as it is: pass cut for the part to cut away
-    # (default: the octant facing the camera), points for where the arrows go (default: a lattice of about n points
-    # along the longest side; e.g. a few pv.Disc cross-sections for an annulus), and camera.
+    # cut: the part to cut away (default: the octant facing the camera); cells: cut whole cells instead of
+    # resampling, for curved walls (see fp.cutaway); points: where the arrows go (default: a lattice of about n points
+    # along the longest side; e.g. a few pv.Disc cross-sections for an annulus); solids: extra layers drawn in both
+    # views, e.g. a solid obstacle that is not part of the mesh.
     size = (1000, 900)
-    frame = fp.outline(grid)
-    solid, clim = fp.cutaway(grid, "Velocity", "speed", cut=cut)
+    frame = fp.outline(grid) + list(solids)
+    solid, clim = fp.cutaway(grid, "Velocity", "speed", cut=cut, cells=cells)
     arrows, _ = fp.glyphs(grid, "Velocity", "speed", points=points, n=n, clim=clim)
 
     renders = [fp.render_3d(solid + frame, "speed", clim, size=size, camera=camera),
@@ -193,6 +197,139 @@ def oscillating():
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# CSF in the spinal canal
+# ---------------------------------------------------------------------------------------------------------------------
+
+def annulus():
+    # The views of the Ethier-Steinman flow (showcase_3d), at the peak of the inflow. There is no exact solution here.
+    case = AnnulusCase()
+    snapshots = simulate("annulus", case, TimeParameters(t0=0.0, dt=case.period / 160, T=case.period), every=20,
+                         stabilization=StabilizationParameters(backflow=1.0))
+    grid = fields_at(snapshots, case.period / 4)
+    t = snapshots.time(case.period / 4)
+
+    # Cut away the quarter facing the camera along the whole length, so the flow across the gap shows on two planes.
+    # x = 0 and y = 0 lie on cell faces of the O-grid, so whole cells can be cut and the curved walls stay exact.
+    b, pad = grid.bounds, 1e-6 * grid.length
+    cut = (0, b[1] + pad, 0, b[3] + pad, b[4] - pad, b[5] + pad)
+    # Arrows on three cross-sections, rings between the cord and the dura
+    L = b[5] - b[4]
+    rings = [pv.Disc(center=(0, 0, b[4] + f * L), inner=case.Ri, outer=case.Ro, normal=(0, 0, 1), r_res=5, c_res=24)
+             for f in (0.2, 0.5, 0.8)]
+    # The cord is not part of the mesh; draw it like the cylinder in the DFG figures. The faint bounding box keeps the
+    # edges the axes are drawn along in the picture (for the cube of Ethier-Steinman they are part of the domain).
+    cord = pv.Cylinder(center=(0, 0, b[4] + L / 2), direction=(0, 0, 1), radius=0.995 * case.Ri, height=L,
+                       resolution=120)
+    solids = [(cord, dict(color=style.GEOMETRY, ambient=0.5, diffuse=0.6, specular=0.0)),
+              (grid.outline(), dict(color=style.GEOMETRY, line_width=1.0, lighting=False))]
+    showcase_3d(grid, f"CSF flow in the spinal canal at peak inflow, $t = {t:.2f}$", "annulus",
+                points=rings[0].merge(rings[1:]), cut=cut, cells=True, solids=solids)
+
+
+def womersley_annulus(Ri, Ro, nu, omega, n=1000):
+    # Fully developed oscillating flow between two cylinders: the complex amplitude w(r) of the axial velocity for a
+    # unit forcing, i omega w - nu (w'' + w'/r) = 1 with w(Ri) = w(Ro) = 0, so that -dp/dz / rho = Re(G e^{i omega t})
+    # gives u_z = Re(G w e^{i omega t}). The exact w needs Bessel functions of complex argument (and scipy), so it is
+    # solved with second order finite differences on n interior points instead. Returns the radii and w.
+    s = np.linspace(Ri, Ro, n + 2)
+    h, r = s[1] - s[0], s[1:-1]
+    A = (np.diag(np.full(n, 2 * nu / h**2 + 1j * omega))
+         + np.diag(-nu * (1 / h**2 + 1 / (2 * h * r[:-1])), 1)
+         + np.diag(-nu * (1 / h**2 - 1 / (2 * h * r[1:])), -1))
+    return s, np.concatenate(([0], np.linalg.solve(A, np.ones(n)), [0]))
+
+
+def line_probe(msh, points):
+    # A function that evaluates a function on msh at the points (n, 3), in serial
+    tree = geometry.bb_tree(msh, msh.topology.dim)
+    colliding = geometry.compute_colliding_cells(msh, geometry.compute_collisions_points(tree, points), points)
+    cells = np.array([c[0] if len(c) else -1 for c in (colliding.links(i) for i in range(len(points)))], dtype=np.int32)
+    if np.any(cells < 0):
+        raise ValueError(f"Points outside the mesh: {points[cells < 0]}")
+    return lambda f: f.eval(points, cells)
+
+
+def of_period(k, n=8):
+    # k/n of a period as a multiple of T, for labels: "0", "T/8", "T/4", "3T/8", ...
+    f = Fraction(k, n)
+    return "0" if f == 0 else f"{'1' if f.numerator == 1 else f.numerator}/{f.denominator}"
+
+
+def annulus_profiles():
+    # The axial velocity across the gap, from the cord to the dura, at mid-length and four phases of the third period
+    # (the flow starts at rest, so the first period is not periodic yet). Compared with fully developed Womersley flow
+    # with the same flow rate, and with quasi-steady (Poiseuille) flow, the profile for alpha -> 0. The phases of the
+    # second half of the period give the same profiles with the opposite sign. A second figure shows the computed
+    # profiles alone, at eight phases.
+    case = AnnulusCase()
+    T, nu = case.period, case.fluid_params.nu
+    omega, Ri, Ro = 2 * np.pi / T, case.Ri, case.Ro
+    alpha, delta = (Ro - Ri) * np.sqrt(omega / nu), np.sqrt(2 * nu / omega) # alpha = (D_h / 2) sqrt(omega / nu)
+    snapshots = simulate("annulus_periodic", case, TimeParameters(t0=0.0, dt=T / 160, T=3 * T), every=20, start=T,
+                         stabilization=StabilizationParameters(backflow=1.0))
+
+    # A radial line at mid-length, between the radial planes of the O-grid, just inside both walls
+    msh = snapshots.velocity(T).function_space.mesh
+    r = np.linspace(Ri, Ro, 61)
+    r[[0, -1]] += np.array([1, -1]) * 1e-6 * (Ro - Ri)
+    theta, z = np.pi / 8, msh.geometry.x[:, 2].max() / 2
+    probe = line_probe(msh, np.column_stack((r * np.cos(theta), r * np.sin(theta), np.full_like(r, z))))
+    u_z = lambda t: probe(snapshots.velocity(t))[:, 2] / case.U_max
+
+    # Womersley flow with the flow rate of the inflow, Q(t) = Q_max sin(omega t) = Re(-i Q_max e^{i omega t})
+    s, w = womersley_annulus(Ri, Ro, nu, omega)
+    flux = lambda f: np.trapezoid(f * 2 * np.pi * s, s)
+    G = -1j * case.U_max * flux(case.profile(s)) / flux(w)
+    w = np.interp(r, s, w.real) + 1j * np.interp(r, s, w.imag)
+    womersley = lambda t: np.real(G * w * np.exp(1j * omega * t)) / case.U_max
+
+    fig, axes = plt.subplots(2, 2, figsize=(style.TEXT_WIDTH, 0.62 * style.TEXT_WIDTH), sharex=True, sharey=True,
+                             layout="constrained")
+    fig.suptitle(f"Axial velocity across the annulus at $z = {1e3 * z:g}$ mm, third period",
+                 x=0.01, ha="left")
+    for k, ax in enumerate(axes.flat):
+        t = snapshots.time(2 * T + k * T / 8)
+        computed = u_z(t)
+        print(f"  t = 2T + {of_period(k):4s}: |computed - Womersley| <= {np.abs(computed - womersley(t)).max():.3f} U_max,"
+              f" change from the period before <= {np.abs(computed - u_z(t - T)).max():.3f} U_max")
+        for a, b in ((Ri, Ri + delta), (Ro - delta, Ro)):
+            ax.axvspan(1e3 * a, 1e3 * b, color=style.GRID, alpha=0.7, linewidth=0, zorder=0)
+        ax.axhline(0, color=style.MUTED, linewidth=0.6)
+        ax.plot(1e3 * r, np.sin(omega * t) * case.profile(r), color=style.MUTED, linestyle=":", linewidth=1.3)
+        ax.plot(1e3 * r, womersley(t), color=style.PUBLISHED)
+        ax.plot(1e3 * r, computed, color=style.SOLVER, linestyle=(0, (4, 2)))
+        ax.set_title(f"$t = 2T + {of_period(k)}$" if k else "$t = 2T$")
+    axes[0, 0].set_xlim(1e3 * Ri, 1e3 * Ro)
+    fig.supxlabel("Radius $r$ (mm)", color=style.MUTED,
+                  fontsize="medium")
+    fig.supylabel("Axial velocity $u_z / U_{\\max}$", color=style.MUTED, fontsize="medium")
+    handles = [plt.Line2D([], [], color=style.PUBLISHED), plt.Line2D([], [], color=style.SOLVER, linestyle=(0, (4, 2))),
+               plt.Line2D([], [], color=style.MUTED, linestyle=":", linewidth=1.3),
+               plt.Rectangle((0, 0), 1, 1, color=style.GRID, alpha=0.7, linewidth=0)]
+
+    axes[0, 0].legend(handles, [f"Womersley, $\\alpha = {alpha:.0f}$", "fenicsx_ns", "Quasi-steady (Poiseuille)",
+                                f"Stokes layer $\\delta = \\sqrt{{2\\nu/\\omega}}$ = {1e3 * delta:.2f} mm"],
+                      loc="upper center")
+    style.save(fig, f"{OUTPUT}/annulus_profiles")
+
+    fig, ax = plt.subplots(figsize=(style.TEXT_WIDTH, 0.5 * style.TEXT_WIDTH), layout="constrained")
+    fig.suptitle(f"Axial velocity across the annulus at $z = {1e3 * z:g}$ mm, third period",
+                 x=0.01, ha="left")
+    colours = plt.get_cmap("Blues")(np.linspace(0.5, 1.0, 4))
+    ax.axhline(0, color=style.MUTED, linewidth=0.6)
+    lines = [ax.plot(1e3 * r, u_z(snapshots.time(2 * T + k * T / 8)), color=colours[k % 4],
+                     linestyle="-" if k < 4 else (0, (4, 2)), label=f"${of_period(k)}$")[0] for k in range(8)]
+    ax.set_xlim(1e3 * Ri, 1e3 * Ro)
+    ax.set_xlabel("Radius $r$ (mm)")
+    ax.set_ylabel("Axial velocity $u_z / U_{\\max}$")
+
+    order = [0, 4, 1, 5, 2, 6, 3, 7]
+    ax.legend([lines[i] for i in order], [lines[i].get_label() for i in order], title="Progress in period", ncols=4,
+              loc="upper right")
+    style.save(fig, f"{OUTPUT}/annulus_profiles_fenicsx")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Meshes
 # ---------------------------------------------------------------------------------------------------------------------
 
@@ -230,10 +367,22 @@ def meshes():
 #                          suptitle=f"Ethier–Steinman mesh\n{fp.mesh_info(msh, *t_h_space(msh))}")
     style.save(fig, f"{OUTPUT}/ethier_steinman_mesh")
 
+    # Annulus: the annulus between the cord (r = Ri) and the dura (r = Ro), along z from
+    msh, _ = AnnulusCase().create_mesh()
+    grid = fp.mesh_grid(msh)
+    render = fp.render_3d(fp.mesh_3d(grid) + fp.outline(grid), None, None, size=(1000, 900))
+    fig = fp.field_figure([render], width=0.5 * style.TEXT_WIDTH,
+                          suptitle=f"Annulus mesh")
+    style.save(fig, f"{OUTPUT}/annulus_mesh")
 
-CASES = {"taylor-green": taylor_green, "ethier-steinman": ethier_steinman,
-         "dfg-2D-1": lambda: dfg("2D-1"), "dfg-2D-2": lambda: dfg("2D-2"), "dfg-2D-3": lambda: dfg("2D-3"),
-         "oscillating": oscillating, "meshes": meshes}
+
+#CASES = {"taylor-green": taylor_green, "ethier-steinman": ethier_steinman,
+#         "dfg-2D-1": lambda: dfg("2D-1"), "dfg-2D-2": lambda: dfg("2D-2"), "dfg-2D-3": lambda: dfg("2D-3"),
+#         "oscillating": oscillating, "annulus": annulus, "annulus-profiles": annulus_profiles, "meshes": meshes}
+
+#CASES = {"annulus": annulus, "annulus-profiles": annulus_profiles, "meshes": meshes}
+
+CASES = {"annulus-profiles": annulus_profiles}
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or CASES:

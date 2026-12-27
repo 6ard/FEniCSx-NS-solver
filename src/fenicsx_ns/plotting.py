@@ -203,9 +203,20 @@ def _inside(dataset):
 SURFACE_LOOK = dict(smooth_shading=True, ambient=0.25, diffuse=0.75, specular=0.3, specular_power=20)
 
 
-def cutaway(grid, name, kind, *, cut=None, clim=None, resolution=100):
+def _remove_cells(grid, cut):
+    # The grid without the whole cells whose centres lie in the box cut = (xmin, xmax, ymin, ymax, zmin, zmax)
+    centres = grid.cell_centers().points
+    lower, upper = np.array(cut[::2]), np.array(cut[1::2])
+    removed = np.all((centres > lower) & (centres < upper), axis=1)
+    return grid.extract_cells(np.flatnonzero(~removed))
+
+
+def cutaway(grid, name, kind, *, cut=None, clim=None, resolution=100, cells=False):
     # The field on the surface of the domain with a box cut out of it, so the inside can be seen.
     # cut: (xmin, xmax, ymin, ymax, zmin, zmax) of the part to remove; default: the octant facing the "iso" camera.
+    # cells=False resamples the field on a box of voxels, which gives clean cuts anywhere but stair-stepped curved
+    # walls. cells=True removes whole cells instead, which keeps the curved walls (and their values) exact; the cut is
+    # clean only where its planes lie on cell faces (e.g. x = 0 and y = 0 in the O-grid of the annulus).
     scalars = _scalars(grid, name)
     style_ = style.field(kind)
     clim = style.clim(kind, grid.point_data[scalars], clim)
@@ -213,8 +224,11 @@ def cutaway(grid, name, kind, *, cut=None, clim=None, resolution=100):
         (cx, cy, cz), b = grid.center, grid.bounds
         pad = 1e-6 * grid.length
         cut = (cx, b[1] + pad, cy, b[3] + pad, cz, b[5] + pad)
-    solid = _inside(_box(grid, resolution)).clip_box(cut, invert=True)
-    surface = solid.extract_surface(algorithm="dataset_surface")
+    if cells:
+        surface = _remove_cells(grid, cut).extract_surface(nonlinear_subdivision=2, algorithm="dataset_surface")
+    else:
+        solid = _inside(_box(grid, resolution)).clip_box(cut, invert=True)
+        surface = solid.extract_surface(algorithm="dataset_surface")
     # A little shading tells the faces of the cut apart without changing the colours much
     return [(surface, dict(scalars=scalars, cmap=style_["cmap"], clim=clim, ambient=0.65, diffuse=0.4,
                            specular=0.0))], clim
@@ -413,12 +427,7 @@ def mesh_3d(grid, *, cut="auto"):
         (cx, cy, cz), b = grid.center, grid.bounds
         pad = 1e-6 * grid.length
         cut = (cx, b[1] + pad, cy, b[3] + pad, cz, b[5] + pad)
-    solid = grid
-    if cut is not None:
-        centres = grid.cell_centers().points
-        lower, upper = np.array(cut[::2]), np.array(cut[1::2])
-        removed = np.all((centres > lower) & (centres < upper), axis=1)
-        solid = grid.extract_cells(np.flatnonzero(~removed))
+    solid = grid if cut is None else _remove_cells(grid, cut)
     # The faces are subdivided for curved cells, so the edges come from the unsubdivided cell faces: only real cell edges
     surface = solid.extract_surface(nonlinear_subdivision=2, algorithm="dataset_surface")
     edges = solid.extract_surface(nonlinear_subdivision=0, algorithm="dataset_surface").extract_all_edges()

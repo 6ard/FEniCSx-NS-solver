@@ -1,7 +1,7 @@
 # fenicsx_ns/cases/meshes.py
 
 import numpy as np
-from dolfinx import mesh
+from dolfinx import mesh, io
 from mpi4py import MPI
 
 def create_box_mesh(lower, upper, n, cell_type, comm = MPI.COMM_WORLD):
@@ -74,3 +74,9 @@ def create_channel_cylinder_mesh(length, height, centre, radius, h_cylinder, h_o
     mesh_data = gmshio.model_to_mesh(gmsh.model, comm, rank, gdim=2)
     gmsh.finalize()
     return mesh_data.mesh, mesh_data.facet_tags
+
+
+def get_gmsh(destination, dim) :
+    data = io.gmsh.read_from_msh(destination, MPI.COMM_WORLD, 0, gdim=dim)
+    msh, facet_tags = data.mesh, data.facet_tags 
+    return msh, facet_tags
