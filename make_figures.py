@@ -2,12 +2,16 @@
 #
 # The report figures of every case, in one style (src/fenicsx_ns/style.py), as PNG and PDF in output_figures/.
 #
-# Usage: python make_figures.py [case ...]     cases: taylor-green ethier-steinman dfg-2D-1 dfg-2D-2 dfg-2D-3 oscillating annulus annulus-profiles meshes
+# Usage: python make_figures.py [case ...] [--backflow B]
+# cases: taylor-green ethier-steinman dfg-2D-1 dfg-2D-2 dfg-2D-3 oscillating annulus annulus-profiles meshes (default: all)
+# --backflow is the backflow stabilization of the oscillating and annulus cases (default 1, 0 turns it off); other
+# values than 1 get their own files. These two cases also write ParaView files to output_figures/paraview/.
+#
 # Each simulation is stored in output_figures/cache/ and reused, so changing a figure only redraws it; delete the
 # .npz file to run the simulation again. Run in serial (the cache is in the dof ordering of one process).
 
+import argparse
 import os
-import sys
 from fractions import Fraction
 
 import numpy as np
@@ -15,12 +19,13 @@ import pyvista as pv
 import matplotlib.pyplot as plt
 
 from fenicsx_ns import (FluidParameters, NavierStokesSolver, Progress, Snapshots, StabilizationParameters,
-                        TimeParameters, TimeScheme, style)
+                        TimeParameters, TimeScheme, VTXOutput, style)
 from fenicsx_ns import plotting as fp
-from fenicsx_ns.cases.dfg_cylinder import DFGCylinderCase, OscillatingCylinderCase
+from fenicsx_ns.cases.dfg_cylinder import CYLINDER, DFGCylinderCase, OscillatingCylinderCase
 from fenicsx_ns.cases.ethier_steinman import EthierSteinmanCase
 from fenicsx_ns.cases.taylor_green import TaylorGreenCase
 from fenicsx_ns.cases.annulus import AnnulusCase
+from fenicsx_ns.observers import DragLift, PressureDifference
 from fenicsx_ns.solvers.navier_stokes import t_h_space
 from dolfinx import geometry
 
@@ -30,8 +35,8 @@ pv.OFF_SCREEN = True
 style.use()
 
 
-def simulate(name, case, time_params, *, every=10, start=None, stabilization=StabilizationParameters()):
-    # The snapshots of a run of case, from the cache if it is there
+def simulate(name, case, time_params, *, every=10, start=None, stabilization=StabilizationParameters(), observers=()):
+    # The snapshots of a run of case, from the cache if it is there (then the extra observers are not run)
     path = f"{CACHE}/{name}.npz"
     if os.path.exists(path):
         msh, _ = case.create_mesh()
@@ -39,11 +44,22 @@ def simulate(name, case, time_params, *, every=10, start=None, stabilization=Sta
 
     snapshots = Snapshots(every=every, start=start)
     solver = NavierStokesSolver(case=case, time_params=time_params, scheme=TimeScheme.bdf2(),
-                                stabilization=stabilization, observers=[Progress(), snapshots])
+                                stabilization=stabilization, observers=[Progress(), snapshots, *observers])
     solver.run()
     os.makedirs(CACHE, exist_ok=True)
     snapshots.save(path)
     return snapshots
+
+
+def with_backflow(name, backflow):
+    # The file name of a run with this backflow stabilization, so other values do not overwrite the report figures
+    return name if backflow == 1 else f"{name}_backflow_{backflow:g}"
+
+
+def paraview(name, every):
+    directory = f"{OUTPUT}/paraview/{name}"
+    os.makedirs(directory, exist_ok=True)
+    return VTXOutput(directory, every=every)
 
 
 def fields_at(snapshots, t, exact=None):
@@ -140,14 +156,19 @@ def channel_figure(grid, panels, title, path):
     style.save(fig, path)
 
 
-def time_series_figure(snapshots, times, name, kind, title, path, *, clim=None, **options):
-    # The same field of one simulation at several times, one colour scale for all of them
+def time_series_figure(snapshots, times, name, kind, title, path, *, clim=None, view=None, decorate=None, **options):
+    # The same field of one simulation at several times, one colour scale for all of them.
+    # view: turns the grid into the 2D grid to draw (default: the grid itself); decorate: called with the finished figure
     grids = [fields_at(snapshots, t) for t in times]
+    if view:
+        grids = [view(g) for g in grids]
     if clim is None:
         values = np.concatenate([g[fp._scalars(g, name)] for g in grids])
         clim = style.clim(kind, values)
     renders = [fp.render_2d(g, name, kind, clim=clim, **options) for g in grids]
     fig = fp.field_figure(renders, ncols=1, titles=[f"$t = {snapshots.time(t):.2f}$" for t in times], suptitle=title)
+    if decorate:
+        decorate(fig)
     style.save(fig, path)
 
 
@@ -183,28 +204,82 @@ def dfg(variant):
                            f"{OUTPUT}/{name}_speed")
 
 
-def oscillating():
+def oscillating(backflow=1.0):
+    # The inflow is U_max sin(2 pi t / period): the fluid leaves through the open boundary in the first half of the
+    # period and comes back in through it in the second half, as CSF does over a cardiac cycle.
     case = OscillatingCylinderCase(U_max=1.5, period=8.0)
-    snapshots = simulate("oscillating", case, TimeParameters(t0=0.0, dt=1 / 200, T=case.period), every=20,
-                         stabilization=StabilizationParameters(backflow=1.0))
+    name = with_backflow("oscillating", backflow)
+    forces, pressure = DragLift(CYLINDER, case.U_mean, case.D), PressureDifference(*case.pressure_points)
+    snapshots = simulate(name, case, TimeParameters(t0=0.0, dt=1 / 200, T=case.period), every=20,
+                         stabilization=StabilizationParameters(backflow=backflow),
+                         observers=[forces, pressure, paraview(name, every=20)])
     # Three times during outflow through the open boundary, three during inflow through it
     times = case.period * np.array([1, 2, 3, 5, 6, 7]) / 8
     time_series_figure(snapshots, times, "Velocity", "speed",
                        "Oscillating flow past a cylinder: speed and streamlines (the flow reverses at $t = 4$)",
-                       f"{OUTPUT}/oscillating_speed", streamlines="Velocity", density=1.0)
+                       f"{OUTPUT}/{name}_speed", streamlines="Velocity", density=1.0)
     time_series_figure(snapshots, times, "Pressure", "pressure", "Oscillating flow past a cylinder: pressure",
-                       f"{OUTPUT}/oscillating_pressure")
+                       f"{OUTPUT}/{name}_pressure")
+
+    # The forces on the cylinder have their own cache file; hasattr is true if the simulation ran just now
+    path = f"{CACHE}/{name}_forces.npz"
+    if hasattr(forces, "history"):
+        np.savez(path, **(forces.history | pressure.history))
+    history = np.load(path)
+    t = history["t"]
+    series = [("Inflow velocity $U(t)$", case.inflow_amplitude(t)), ("Drag coefficient $C_D$", history["C_D"]),
+              ("Lift coefficient $C_L$", history["C_L"]), ("Pressure difference $\\Delta p$", history["dp"])]
+
+    fig, axes = plt.subplots(len(series), 1, figsize=(style.TEXT_WIDTH, 6.5), sharex=True, layout="constrained")
+    fig.suptitle(f"Oscillating flow past a cylinder, backflow stabilization {backflow:g}", x=0.01, ha="left")
+    for ax, (label, values) in zip(axes, series):
+        ax.plot(t, values, color=style.SOLVER)
+        ax.axvline(case.period / 2, color=style.MUTED, linestyle="--", linewidth=1) # The flow reverses here
+        ax.set_ylabel(label)
+    axes[-1].set_xlabel("Time $t$")
+    axes[-1].set_xlim(t[0], t[-1])
+    style.save(fig, f"{OUTPUT}/{name}_forces")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # CSF in the spinal canal
 # ---------------------------------------------------------------------------------------------------------------------
 
-def annulus():
-    # The views of the Ethier-Steinman flow (showcase_3d), at the peak of the inflow. There is no exact solution here.
+def axial_section(grid):
+    # The cut through the axis of the annulus, with z along the figure and x up
+    section = grid.slice(normal="y", origin=(0, 1e-9 * grid.length, 0))
+    section.points = section.points[:, [2, 0, 1]]
+    section.point_data["Velocity"] = section.point_data["Velocity"][:, [2, 0, 1]]
+    return section
+
+
+def label_section(fig):
+    turned = {"$x$": "$z$", "$y$": "$x$"} # render_2d labels the axes x and y; here they are z and x
+    for ax in fig.axes:
+        ax.set_xlabel(turned.get(ax.get_xlabel(), ax.get_xlabel()))
+        ax.set_ylabel(turned.get(ax.get_ylabel(), ax.get_ylabel()))
+        if ax.images: # The panels (the colour bar has no image)
+            # The cord is not part of the mesh, so the render leaves it empty; draw it like the cylinder in the DFG figures
+            ax.axhspan(-AnnulusCase.Ri, AnnulusCase.Ri, color=style.GEOMETRY, zorder=0, linewidth=0)
+            ax.text(np.mean(ax.get_xlim()), 0, "spinal cord", ha="center", va="center", fontsize="small",
+                    color=style.OUTLINE)
+
+
+def annulus(backflow=1.0):
     case = AnnulusCase()
-    snapshots = simulate("annulus", case, TimeParameters(t0=0.0, dt=case.period / 160, T=case.period), every=20,
-                         stabilization=StabilizationParameters(backflow=1.0))
+    name = with_backflow("annulus", backflow)
+    snapshots = simulate(name, case, TimeParameters(t0=0.0, dt=case.period / 160, T=case.period), every=20,
+                         stabilization=StabilizationParameters(backflow=backflow), observers=[paraview(name, every=20)])
+
+    # The axial section at three times during outflow through the open boundary, three during inflow through it
+    times = case.period * np.array([1, 2, 3, 5, 6, 7]) / 8
+    title = f"Oscillating flow in an annulus, backflow stabilization {backflow:g}"
+    time_series_figure(snapshots, times, "Velocity", "speed", f"{title}: speed", f"{OUTPUT}/{name}_speed",
+                       clim=(0, 1.5 * case.U_max), view=axial_section, decorate=label_section)
+    time_series_figure(snapshots, times, "Pressure", "pressure", f"{title}: pressure", f"{OUTPUT}/{name}_pressure",
+                       view=axial_section, decorate=label_section)
+
+    # The views of the Ethier-Steinman flow (showcase_3d), at the peak of the inflow. There is no exact solution here.
     grid = fields_at(snapshots, case.period / 4)
     t = snapshots.time(case.period / 4)
 
@@ -222,7 +297,7 @@ def annulus():
                        resolution=120)
     solids = [(cord, dict(color=style.GEOMETRY, ambient=0.5, diffuse=0.6, specular=0.0)),
               (grid.outline(), dict(color=style.GEOMETRY, line_width=1.0, lighting=False))]
-    showcase_3d(grid, f"CSF flow in the spinal canal at peak inflow, $t = {t:.2f}$", "annulus",
+    showcase_3d(grid, f"CSF flow in the spinal canal at peak inflow, $t = {t:.2f}$", name,
                 points=rings[0].merge(rings[1:]), cut=cut, cells=True, solids=solids)
 
 
@@ -337,12 +412,11 @@ def meshes():
     # The mesh of every case, as used in the simulations above
     fluid = FluidParameters(nu=1.0, rho=1.0)
 
-    # Taylor-Green: 32 x 32 quadrilaterals
+    # Taylor-Green: 32 x 32 squares, each split into two triangles
     msh, _ = TaylorGreenCase(N=32, fluid_params=fluid, U0=1.0, wave_number=2 * np.pi).create_mesh()
     render = fp.render_mesh_2d(fp.mesh_grid(msh), width=1200)
     fig = fp.field_figure([render], width=0.45 * style.TEXT_WIDTH,
-                          suptitle=f"Taylor–Green mesh")
- #                         suptitle=f"Taylor–Green mesh\n{fp.mesh_info(msh, *t_h_space(msh))}")
+                          suptitle="Taylor–Green mesh")
     style.save(fig, f"{OUTPUT}/taylor_green_mesh")
 
     # DFG channel (all of 2D-1, 2D-2, 2D-3 and the oscillating case): the whole channel and the cylinder close up
@@ -351,43 +425,45 @@ def meshes():
     zoom = (0.05, 0.55, 0.0, 0.41)
     renders = [fp.render_mesh_2d(grid, width=2400), fp.render_mesh_2d(grid, bounds=zoom, width=1600)]
     fig = fp.field_figure(renders, share=False, titles=["Whole channel", "Around the cylinder"],
-                          suptitle=f"DFG channel mesh")
-#                          suptitle=f"DFG channel mesh, second order (curved) triangles\n{fp.mesh_info(msh, *t_h_space(msh))}")
+                          suptitle="DFG channel mesh")
     x0, x1, y0, y1 = zoom
     fig.axes[0].add_patch(plt.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, edgecolor=style.PUBLISHED,
                                         linewidth=1.2))
     style.save(fig, f"{OUTPUT}/dfg_mesh")
 
-    # Ethier-Steinman: 12 x 12 x 12 hexahedra, with a corner cut away
+    # Ethier-Steinman: 12 x 12 x 12 cubes, each split into six tetrahedra, with a corner cut away
     msh, _ = EthierSteinmanCase(N=12, fluid_params=fluid, a=np.pi / 4, d=np.pi / 2).create_mesh()
     grid = fp.mesh_grid(msh)
     render = fp.render_3d(fp.mesh_3d(grid) + fp.outline(grid), None, None, size=(1000, 900))
     fig = fp.field_figure([render], width=0.5 * style.TEXT_WIDTH,
-                          suptitle=f"Ethier–Steinman mesh")
-#                          suptitle=f"Ethier–Steinman mesh\n{fp.mesh_info(msh, *t_h_space(msh))}")
+                          suptitle="Ethier–Steinman mesh")
     style.save(fig, f"{OUTPUT}/ethier_steinman_mesh")
 
-    # Annulus: the annulus between the cord (r = Ri) and the dura (r = Ro), along z from
+    # Annulus: the annulus between the cord (r = Ri) and the dura (r = Ro)
     msh, _ = AnnulusCase().create_mesh()
     grid = fp.mesh_grid(msh)
     render = fp.render_3d(fp.mesh_3d(grid) + fp.outline(grid), None, None, size=(1000, 900))
     fig = fp.field_figure([render], width=0.5 * style.TEXT_WIDTH,
-                          suptitle=f"Annulus mesh")
+                          suptitle="Annulus mesh")
     style.save(fig, f"{OUTPUT}/annulus_mesh")
 
 
-#CASES = {"taylor-green": taylor_green, "ethier-steinman": ethier_steinman,
-#         "dfg-2D-1": lambda: dfg("2D-1"), "dfg-2D-2": lambda: dfg("2D-2"), "dfg-2D-3": lambda: dfg("2D-3"),
-#         "oscillating": oscillating, "annulus": annulus, "annulus-profiles": annulus_profiles, "meshes": meshes}
-
-#CASES = {"annulus": annulus, "annulus-profiles": annulus_profiles, "meshes": meshes}
-
-CASES = {"annulus-profiles": annulus_profiles}
+CASES = {"taylor-green": taylor_green, "ethier-steinman": ethier_steinman,
+         "dfg-2D-1": lambda: dfg("2D-1"), "dfg-2D-2": lambda: dfg("2D-2"), "dfg-2D-3": lambda: dfg("2D-3"),
+         "oscillating": oscillating, "annulus": annulus, "annulus-profiles": annulus_profiles, "meshes": meshes}
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or CASES:
+    parser = argparse.ArgumentParser(description="Make the report figures")
+    parser.add_argument("cases", nargs="*", metavar="case", help=f"one of {', '.join(CASES)} (default: all)")
+    parser.add_argument("--backflow", type=float, default=1.0, help="for oscillating and annulus (default: 1)")
+    args = parser.parse_args()
+
+    for name in args.cases or CASES:
         if name not in CASES:
             raise SystemExit(f"Unknown case {name!r}, expected one of {', '.join(CASES)}")
         print(f"{name} ...", flush=True)
-        CASES[name]()
+        if name in ("oscillating", "annulus"):
+            CASES[name](args.backflow)
+        else:
+            CASES[name]()
         plt.close("all")

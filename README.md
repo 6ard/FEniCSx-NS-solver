@@ -1,126 +1,101 @@
-# FEniCSx Navier-Stokes (NS) Solver
----
-Technical solver details:
-- Taylor-Hood elements for velocity and pressure
-- BDF2 time-stepping scheme
+# FEniCSx Navier–Stokes solver
 
-Goals for this solver:
-- 2D Exact Taylor-Green vortex
-    - Compare norms
-- 3D Exact solution Steinmann vortex problem
-    - Compare norms
-- 2D DFG benchmark problem
-    - Does solver preform as expected?
-- Simple anulus spinal geometry
----
-Current status:
-- 2D Taylor exact solution is implemented 
+A solver for the incompressible Navier–Stokes equations in 2D and 3D, written with [DOLFINx](https://github.com/FEniCS/dolfinx) 0.11. It is verified on two exact solutions, compared with the DFG cylinder benchmarks, and used for oscillating flow like that of cerebrospinal fluid in the spinal canal.
 
----
+- **Space:** Taylor–Hood elements, P2 velocity and P1 pressure.
+- **Time:** BDF1 or BDF2. The convecting velocity is extrapolated from earlier steps, so each step is one linear system, solved directly with MUMPS.
+- **Convection:** skew-symmetric form, with optional backflow stabilization on open boundaries and optional grad-div stabilization.
+- **Boundary conditions:** Dirichlet, do-nothing (`DoNothing`) and traction-free (`TrueDoNothing`).
 
-## Taylor-Green Vortex Problem [[1]](https://en.wikipedia.org/wiki/Taylor%E2%80%93Green_vortex)
+## Installation
 
-The original work describes a 3 dimensional flow. It's defined by the three velocity components $\boldsymbol v = (u,v,w)$ at time $t = 0$ governed bt the three equations:
+Run from this folder, since the last step installs the package `fenicsx_ns` from `src/`:
 
-$$
-\begin{align*}
-u = A \cos(ax)\sin(by)\sin(cz), \\
-v = B \sin(ax)\cos(by)\sin(cz), \\
-w = C \sin(ax)\sin(by)\cos(cz). 
-\end{align*}
-$$
+```bash
+conda env create -f environment.yml
+conda activate fenicsx
+```
 
-The continuity eq. $\nabla \cdot \boldsymbol v = 0$ determines that $Aa + Bb + Cc = 0$.
+## Usage
 
-An exact solution is known in two spatial dimensions, and it's what we will try to replicate with the FEniCSx NS solver.
+Run the scripts from this folder, in serial, with the environment activated.
 
-### The Incompressible NS eq.
-The incompressible Navier-Stokes equations are given by:
+| Script | What it does | Output |
+|---|---|---|
+| `convergence_studies.py` | Errors and convergence rates in space and time for the exact solutions | `convergence/` |
+| `DFG_comparison.py` | Drag, lift and pressure difference compared with the published DFG values | `output_cylinder/` |
+| `make_figures.py` | All other figures: fields, meshes, the oscillating cylinder and the annulus | `output_figures/` |
+| `taylor_green_gif.py` | Animation of the exact Taylor–Green vortex | `taylor_green.gif` |
 
-$$
-\begin{align*}
-&\frac{\partial u}{\partial x} + \frac{\partial v}{\partial y} = 0, \\
-&\frac{\partial u}{\partial t} + u \frac{\partial u}{\partial x} + v \frac{\partial u}{\partial y} = - \frac 1 \rho \frac{\partial p}{\partial x} + \nu \left( \frac{\partial^2 u}{\partial x^2} + \frac{\partial^2 u}{\partial y^2} \right), \\
-&\frac{\partial v}{\partial t} + u \frac{\partial v}{\partial x} + v \frac{\partial v}{\partial y} = - \frac 1 \rho \frac{\partial p}{\partial y} + \nu \left( \frac{\partial^2 v}{\partial x^2} + \frac{\partial^2 v}{\partial y^2} \right).
-\end{align*}
-$$
+The first three run everything by default, or only the parts you name:
 
-The first equation is the continuity equation. The two under are the momentum equations.
+```bash
+python convergence_studies.py tg-h-bdf2 es-dt-bdf2
+python DFG_comparison.py 2D-2
+python make_figures.py oscillating annulus --backflow 0
+```
 
+- Studies: `tg-h-bdf1`, `tg-h-bdf2`, `tg-dt-bdf1`, `tg-dt-bdf2`, `es-h-bdf2`, `es-dt-bdf2`
+- Benchmarks: `2D-1`, `2D-2`, `2D-3`
+- Figures: `taylor-green`, `ethier-steinman`, `dfg-2D-1`, `dfg-2D-2`, `dfg-2D-3`, `oscillating`, `annulus`, `annulus-profiles`, `meshes`
 
-### Taylor-Green Vortex Exact Solution
+**Saved results are reused.** After changing the solver or the parameters of a case, delete the saved files to run it again: `convergence/*.json`, `output_cylinder/*.npz` and `output_figures/cache/*.npz`.
 
-In an infinite domain, the doubly periodic solution is given by 
+## Test cases
+
+### Taylor–Green vortex (2D, exact) [1]
+
+On the unit square, with $k = 2\pi$:
 
 $$
-\begin{align*}
-u = U_0 \sin(kx)\cos(ky)F(t), & \quad v = -U_0 \cos(kx)\sin(ky)F(t), \\
-F(t)&=e^{-2\nu k^2t}
-\end{align*}
+\begin{aligned}
+u &= U_0 \sin(kx)\cos(ky)\,e^{-2\nu k^2 t}, \qquad v = -U_0 \cos(kx)\sin(ky)\,e^{-2\nu k^2 t}, \\
+p &= \frac{\rho U_0^2}{4}\left(\cos(2kx) + \cos(2ky)\right)e^{-4\nu k^2 t}.
+\end{aligned}
 $$
 
-Here $U_0$ is the maximum velocity in the flow field, $k$ is the inverse length scale, $\nu$ is the kinematic viscosity. From Taylor and Green we know that with $A=a=b=1$ we get this exact solution. Further we can expand the exponential as a Taylor series, $F(t) = 1 - 2\nu k^2t + \mathcal O(t^2)$. The pressure field $p$ is obtained by substituting the velocity solution in to the momentum equations, 
+### Ethier–Steinman flow (3D, exact) [2]
+
+On the cube $[-1, 1]^3$, with $a = \pi/4$ and $d = \pi/2$:
 
 $$
-\begin{align*}
-p = \frac{\rho U_0^2}{4}(\cos(2k x)+ \cos (2 k y)) F(t)^2
-\end{align*}
+\begin{aligned}
+u &= -a\left[e^{ax}\sin(ay + dz) + e^{az}\cos(ax + dy)\right]e^{-\nu d^2 t}, \\
+v &= -a\left[e^{ay}\sin(az + dx) + e^{ax}\cos(ay + dz)\right]e^{-\nu d^2 t}, \\
+w &= -a\left[e^{az}\sin(ax + dy) + e^{ay}\cos(az + dx)\right]e^{-\nu d^2 t}.
+\end{aligned}
 $$
 
-With $\rho$ being the fluid density.
+The pressure is in `src/fenicsx_ns/cases/ethier_steinman.py`. In both exact cases the velocity is prescribed on the whole boundary except one side, which is an open boundary.
 
-The stream function of the Taylor-Green vortex is given by, that satisfies $\boldsymbol v = \nabla \times \psi$,
+### DFG flow past a cylinder (2D) [3]
 
-$$
-\begin{align*}
-\psi = U_0 \sin(kx)\sin(ky)F(t) \boldsymbol{\hat z}.
-\end{align*}
-$$
+Steady flow at Re = 20 (2D-1), periodic vortex shedding at Re = 100 (2D-2), and an inflow that rises and falls (2D-3). The reference curves are in `reference/`.
 
-With the similar vorticity given by, that also satisfies $\boldsymbol \omega = \nabla \times \boldsymbol v$,
+### Oscillating flow past a cylinder (2D)
 
-$$
-\begin{align*}
-\omega = 2U_0\sin(kx)\sin(ky)F(t)\boldsymbol{\hat z}.   
-\end{align*}
-$$
+The DFG channel with the inflow $U_\text{max}\sin(2\pi t/8)$. In the second half of the period the fluid comes back in through the open boundary, which is what the backflow stabilization is for.
 
----
+### Oscillating flow in an annulus (3D)
 
-Taylor-Green exact solution gif:
-<img width="1024" height="768" alt="taylor_green" src="https://github.com/user-attachments/assets/9aa2e92b-2ee6-4d79-be34-33a0f6554ffc" />
+A simple model of the spinal canal: the fluid between the cord (radius 5 mm) and the dura (radius 8 mm), over a length of 50 mm and with a period of 0.8 s. The velocity profile is compared with Womersley flow. The mesh is `annulus.msh`.
 
-## Exact Fully 3D Navier-Stokes solution [[2]](https://onlinelibrary.wiley.com/doi/abs/10.1002/fld.1650190502)
-Motivated by an exact solution in the 2D Ethier and Steinman search for a solution to the 3D Navier-Stokes equations written as:
+## Code structure
 
-$$
-\begin{align*}
-\frac{\partial \boldsymbol v}{\partial t} + \text{Re} \boldsymbol v \cdot \nabla \boldsymbol v = -\text{Re} \nabla p + \nabla^2 \boldsymbol v, \\
-\nabla \cdot \boldsymbol v = 0.
-\end{align*}
-$$
-Where $\text{Re} = U L / v$ and the following quantities are: length $L$, velocity $U$, time $L^2/v$, and pressure $pU^2$. The velocity field is constructed where $v$ is such that:
-1. unsteady terms balance viscous terms in the momentum equations
-2. the velocity field is divergence free
-3. the convective terms $\boldsymbol v \cdot \nabla \boldsymbol v$ can be expressed as the gradient of a scalar function (The negative of the pressure).
+```
+src/fenicsx_ns/
+  solvers/                Navier–Stokes and Stokes solvers
+  cases/                  The test cases and their meshes
+  boundary_conditions.py  Dirichlet and open boundaries
+  time_schemes.py         BDF1 and BDF2
+  parameters.py           Fluid, time and stabilization parameters
+  observers.py            What is recorded during a run: errors, forces, snapshots, ParaView files
+  verification.py         Convergence studies
+  plotting.py, style.py   Figures and their common style
+```
 
-The exact solutions is then given by (I only present the second solution they found, since that is the one that is recommended for benchmarking):
+## References
 
-We require that $f(x) = e^{a x}$, $g(x) = e^{b x}$ and $h(x) = e^{c x}$.
-
-Then, choosing $a^2+b^2 = 0$ and $c$ to be purely imaginary. This is then a Beltrami flow and yields us a family of solutions, depending on the choice of $a$ and $b$. If we choose $a$ to be real so that $h = \pm i a$ follows and $c$ is written as $c =  i d$ for $d$ real and arbitrary. the the following solutions are obtained:
-
-$$
-\begin{align*}
-u = -a [e^{a x}\sin(ay \pm d z) + e^{az}+\cos(ax \pm dy]e^{-d^2t}, \\
-v = -a [e^{a y}\sin(az \pm dx) + e^{ax}+\cos(ay \pm dz]e^{-d^2t}, \\
-w = -a [e^{a z}\sin(ax \pm dy) + e^{ay}+\cos(az \pm dx]e^{-d^2t}, \\
-\end{align*}
-$$
-
-$$
-\begin{align*}
-p &= -\frac{a^2}{2} [e^{2ax}+e^{2ay}+e^{2az}+2\sin(ax \pm dy)\cos(az \pm dx)e^{a(y+z)} \\ &+ 2\sin(ay \pm dz)\cos(ax \pm dy)e^{a(z+x)} + 2\sin(az \pm dx)\cos(ay \pm dz)e^{a(x+y)}]e^{-2d^2t}.
-\end{align*}
-$$
-
+1. [Taylor–Green vortex](https://en.wikipedia.org/wiki/Taylor%E2%80%93Green_vortex), Wikipedia.
+2. C. R. Ethier and D. A. Steinman, [Exact fully 3D Navier–Stokes solutions for benchmarking](https://onlinelibrary.wiley.com/doi/abs/10.1002/fld.1650190502), *Int. J. Numer. Methods Fluids* 19 (1994).
+3. FeatFlow, [DFG benchmarks 2D-1](https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/flow/dfg_benchmark1_re20.html), [2D-2](https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/flow/dfg_benchmark2_re100.html) and [2D-3](https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/flow/dfg_benchmark3_re100.html).

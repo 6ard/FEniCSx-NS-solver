@@ -1,9 +1,9 @@
-# cylinder_benchmark.py
+# DFG_comparison.py
 #
 # Runs the DFG flow past a cylinder benchmarks and plots drag, lift and pressure difference against the
 # published FeatFlow reference results (see DFGCylinderCase and reference/).
 #
-# Usage: python cylinder_benchmark.py [2D-1 2D-2 2D-3]
+# Usage: python DFG_comparison.py [2D-1 2D-2 2D-3]
 # A finished run is stored in output_cylinder/ and reused; delete the .npz file to run it again.
 
 import os
