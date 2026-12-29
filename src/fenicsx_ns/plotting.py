@@ -229,9 +229,10 @@ def cutaway(grid, name, kind, *, cut=None, clim=None, resolution=100, cells=Fals
     else:
         solid = _inside(_box(grid, resolution)).clip_box(cut, invert=True)
         surface = solid.extract_surface(algorithm="dataset_surface")
-    # A little shading tells the faces of the cut apart without changing the colours much
-    return [(surface, dict(scalars=scalars, cmap=style_["cmap"], clim=clim, ambient=0.65, diffuse=0.4,
-                           specular=0.0))], clim
+    # No lighting, so the colours match the colour bar; thin lines along the edges tell the faces of the cut apart
+    edges = surface.extract_feature_edges(feature_angle=40)
+    return [(surface, dict(scalars=scalars, cmap=style_["cmap"], clim=clim, lighting=False)),
+            (edges, dict(color=style.OUTLINE, line_width=1.5, lighting=False))], clim
 
 
 def slices(grid, name, kind, *, normals=("x", "y", "z"), origins=None, clim=None, resolution=200):
@@ -280,9 +281,8 @@ def glyphs(grid, vectors="Velocity", kind="speed", *, points=None, n=6, spacing=
     arrow = pv.Arrow(tip_length=0.3, tip_radius=0.12, shaft_radius=0.045, tip_resolution=24, shaft_resolution=24)
     arrows = cloud.glyph(orient=vectors, scale=f"|{vectors}|", factor=scale * spacing / max(magnitude.max(), 1e-12),
                          geom=arrow)
-    # Mostly ambient light, so the arrows keep the colours of the colour bar
-    return [(arrows, dict(scalars=f"|{vectors}|", cmap=style_["cmap"], clim=clim, smooth_shading=True, ambient=0.55,
-                          diffuse=0.5, specular=0.2, specular_power=20))], clim
+    # No lighting, so the arrows keep the colours of the colour bar
+    return [(arrows, dict(scalars=f"|{vectors}|", cmap=style_["cmap"], clim=clim, lighting=False))], clim
 
 
 def outline(grid, *, walls=False, opacity=0.12):
@@ -295,12 +295,12 @@ def outline(grid, *, walls=False, opacity=0.12):
     return layers
 
 
-def render_3d(layers, kind, clim, *, size=(1400, 1200), camera="iso", zoom=1.0, axes=True, ticks=4):
+def render_3d(layers, kind, clim, *, size=(1400, 1200), camera="iso", zoom=1.0, axes=True, ticks=4, unit=None):
     # Draw a list of layers (from cutaway, slices, glyphs, outline) and return the picture.
     # camera: "iso" (from the +x, +y, +z side, turned a little off the diagonal, where a cut-away corner would look
     #         like a solid one), "xy", "xz", "yz" or a PyVista camera position [(position), (focal point), (view up)]
     # axes: label the x, y and z axes along edges of the bounding box, like the axes of the 2D renders, with about
-    #       ticks ticks each (fewer for small panels)
+    #       ticks ticks each (fewer for small panels) and the unit of length in their names
     # Lines drawn on surfaces (cell edges in mesh_3d, the outline) would flicker in and out of the faces they lie on;
     # pushing polygons slightly back keeps them in front
     vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
@@ -324,6 +324,8 @@ def render_3d(layers, kind, clim, *, size=(1400, 1200), camera="iso", zoom=1.0, 
     if axes:
         bounds = pv.MultiBlock([mesh for mesh, _ in layers]).bounds
         axes3d = _project_axes(p, bounds, scale=full.shape[1] / p.window_size[0], corner=corner, nbins=ticks)
+        for axis in axes3d:
+            axis["name"] = f"${axis['name']}$" + (f" ({unit})" if unit else "")
     p.close()
     return Render(image, kind, clim, axes3d=axes3d)
 
@@ -491,7 +493,8 @@ def _draw_axes3d(ax, axes3d, *, tick=3, gap=4, label_gap=22):
                         arrowprops=dict(arrowstyle="-", color=style.MUTED, lw=0.8, shrinkA=0, shrinkB=0))
             ax.annotate(text, xy=(col, row), xytext=((tick + gap) * dx, (tick + gap) * dy), textcoords="offset points",
                         ha=ha, va=va, fontsize=size, color=style.MUTED)
-        ax.annotate(f"${axis['name']}$", xy=axis["middle"], xytext=(label_gap * dx, label_gap * dy),
+        away = label_gap if "(" not in axis["name"] else label_gap + 8 # Room for the unit
+        ax.annotate(axis["name"], xy=axis["middle"], xytext=(away * dx, away * dy),
                     textcoords="offset points", ha=ha, va=va, fontsize=plt.rcParams["axes.labelsize"],
                     color=style.MUTED)
 
@@ -572,31 +575,36 @@ def plot_error_norms(error_norms, norms):
     return fig
 
 
-NORM_LABELS = {"u_L2": "$\\|\\mathbf{u} - \\mathbf{u}_h\\|_{L^2}$", "u_H1": "$\\|\\mathbf{u} - \\mathbf{u}_h\\|_{H^1}$",
+NORM_LABELS = {"u_L2": "$\\|\\mathbf{u} - \\mathbf{u}_h\\|_{L^2}$", "u_H1": "$|\\mathbf{u} - \\mathbf{u}_h|_{H^1}$",
                "p_L2": "$\\|p - p_h\\|_{L^2}$"}
 
 
 def plot_convergence(result, keys, expected=None, output_dir="convergence"):
     case, scheme = result.runs[0].case.__class__.__name__, result.runs[0].scheme.name
     symbol = {"h": "h", "dt": "\\Delta t"}.get(result.parameter, result.parameter)
-    fig, ax = plt.subplots(figsize=(style.TEXT_WIDTH * 0.7, 3.2), layout="constrained")
-    ax.set_title(f"Convergence in ${symbol}$: {case}, {scheme}")
+    fig, ax = plt.subplots(figsize=(0.45 * style.TEXT_WIDTH, 3.2), layout="constrained")
     x = np.asarray(result.values)
 
-    for key in keys:
+    for key, marker in zip(keys, "os^Dv"):
         e = result.errors(key)
-        (line,) = ax.loglog(x, e, "o-", markersize=4, label=NORM_LABELS.get(key, key))
+        (line,) = ax.loglog(x, e, f"{marker}-", markersize=4, label=NORM_LABELS.get(key, key))
         if expected is not None and key in expected:
             # The expected slope, drawn a little below the data so it stays visible when the rate matches exactly
             p = expected[key]
             ax.loglog(x, 0.5 * e[-1] * (x / x[-1]) ** p, "--", linewidth=1, color=line.get_color(),
-                      label=f"$\\mathcal{{O}}({symbol}^{p})$")
+                      label=f"$\\mathcal{{O}}({symbol})$" if p == 1 else f"$\\mathcal{{O}}({symbol}^{p})$")
 
     ax.set_xlabel(f"${symbol}$")
     ax.set_ylabel("Error")
     ax.grid(True, which="major")
     ax.grid(True, which="minor", alpha=0.4)
-    ax.legend(ncols=2)
+    if max(x) < 10 * min(x): # Too narrow for powers of ten, so label the values themselves
+        ax.set_xticks(x, [f"{v:.4g}" for v in x])
+    ax.xaxis.set_minor_formatter("")
+    handles, labels = ax.get_legend_handles_labels()
+    order = [*range(0, len(handles), 2), *range(1, len(handles), 2)] if expected else range(len(handles))
+    fig.legend([handles[i] for i in order], [labels[i] for i in order], ncols=2, loc="outside lower center",
+               columnspacing=1.0) # The errors to the left, the expected slopes to the right
 
     style.save(fig, f"{output_dir}/convergence_{result.parameter}_{case}_{scheme}")
     return fig

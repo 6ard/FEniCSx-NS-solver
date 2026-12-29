@@ -17,9 +17,9 @@ dependencies:
   - mpich
   - c-compiler
   # Meshing (DFG cylinder) and plotting
-  - python-gmsh
-  - matplotlib
-  - pyvista
+  - python-gmsh=4.15 # Another version can give another DFG mesh
+  - matplotlib=3.11
+  - pyvista=0.49
   - imageio
   # Notebook, with interactive PyVista plots
   - jupyterlab

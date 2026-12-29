@@ -10,7 +10,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 
 # Neutral colours
-INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
+INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#ffffff"
 
 # Series colours for line plots, in the order they are used. SOLVER and PUBLISHED keep one colour per source.
 SOLVER, PUBLISHED = "#2a78d6", "#eb6834"
@@ -20,6 +20,7 @@ SERIES = [SOLVER, PUBLISHED, "#1a9e77", "#8c5cc7", "#c94f7c", "#7a7a75"]
 FIELDS = {
     "speed":     {"cmap": "viridis", "label": "Speed $|\\mathbf{u}|$", "signed": False},
     "pressure":  {"cmap": "cividis", "label": "Pressure $p$", "signed": False},
+    "signed pressure": {"cmap": "RdBu_r", "label": "Pressure $p$", "signed": True},
     "error":     {"cmap": "magma",   "label": "Error", "signed": False},
     "difference": {"cmap": "RdBu_r", "label": "Difference", "signed": True},
 }
@@ -30,7 +31,7 @@ SURFACE_CELLS = "#eef1f5"  # Cells in mesh figures
 EDGES = "#3d5a80"          # Cell edges in mesh figures
 FONT = ["Arimo", "Liberation Sans", "Arial", "DejaVu Sans"]
 
-TEXT_WIDTH = 6.3         # Inches; the usable width of an A4 report page. Figures are sized as fractions of it.
+TEXT_WIDTH = 5.77        # Inches; \textwidth of the report. Figures are made at the width they are printed at.
 DPI = 300                # Resolution of the PNG files and of the field renders inside the PDFs
 
 

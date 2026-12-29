@@ -1,10 +1,7 @@
 # DFG_comparison.py
-#
-# Runs the DFG flow past a cylinder benchmarks and plots drag, lift and pressure difference against the
-# published FeatFlow reference results (see DFGCylinderCase and reference/).
-#
-# Usage: python DFG_comparison.py [2D-1 2D-2 2D-3]
-# A finished run is stored in output_cylinder/ and reused; delete the .npz file to run it again.
+
+# Usage: python DFG_comparison.py [run ...]
+# runs: the names in RUNS below (default: the ones in REPORT)
 
 import os
 import sys
@@ -18,31 +15,41 @@ from fenicsx_ns.observers import DragLift, PressureDifference
 
 OUTPUT, REFERENCE = "output_cylinder", "reference"
 
-TIME = {"2D-1": TimeParameters(t0=0.0, dt=1 / 50, T=10.0),
-        "2D-2": TimeParameters(t0=0.0, dt=1 / 400, T=12.0),
-        "2D-3": TimeParameters(t0=0.0, dt=1 / 400, T=8.0)}
+# Cell sizes on the cylinder and far from it. The original mesh is the one in the mesh figure of the report.
+ORIGINAL = {"h_cylinder": 0.005, "h_outer": 0.04}
+FINE = {"h_cylinder": 0.0025, "h_outer": 0.02}
+END = {"2D-1": 10.0, "2D-2": 12.0, "2D-3": 8.0}
 
-LABELS = {"C_D": "Drag coefficient $C_D$", "C_L": "Lift coefficient $C_L$", "dp": "Pressure difference $\\Delta p$",
-          "C_D_max": "max $C_D$", "C_D_min": "min $C_D$", "C_L_max": "max $C_L$", "C_L_min": "min $C_L$",
-          "St": "Strouhal number", "t_C_D_max": "$t$(max $C_D$)", "t_C_L_max": "$t$(max $C_L$)", "dp_end": "$\\Delta p(t=8)$"}
+# name: (variant, mesh, time step)
+RUNS = {"2D-1": ("2D-1", ORIGINAL, 1 / 50),
+        "2D-2": ("2D-2", ORIGINAL, 1 / 400),
+        "2D-3": ("2D-3", ORIGINAL, 1 / 400),
+        "2D-1-fine": ("2D-1", FINE, 1 / 50),
+        "2D-2-fine": ("2D-2", FINE, 1 / 400),
+        "2D-3-fine": ("2D-3", FINE, 1 / 400),
+        "2D-3-fine-dt800": ("2D-3", FINE, 1 / 800),
+        "2D-2-fine-dt800": ("2D-2", FINE, 1 / 800)}
+REPORT = [name for name in RUNS if name != "2D-2-fine-dt800"]
 
-style.use() # The project style; SOLVER and PUBLISHED keep one colour per source in every figure
-SOLVER, PUBLISHED, MUTED = style.SOLVER, style.PUBLISHED, style.MUTED
+LABELS = {"C_D": "Drag coefficient $C_D$", "C_L": "Lift coefficient $C_L$", "dp": "Pressure difference $\\Delta p$"}
+
+style.use()
 
 
-def run(variant):
-    path = f"{OUTPUT}/{variant}.npz"
+def run(name):
+    # The drag, lift and pressure difference over time, from the .npz file if it has been run before
+    path = f"{OUTPUT}/{name}.npz"
     if os.path.exists(path):
         return dict(np.load(path))
 
-    case = DFGCylinderCase(variant)
+    variant, mesh, dt = RUNS[name]
+    case = DFGCylinderCase(variant, **mesh)
     forces, pressure = DragLift(CYLINDER, case.U_mean, case.D), PressureDifference(*case.pressure_points)
-    solver = NavierStokesSolver(case=case, time_params=TIME[variant], scheme=TimeScheme.bdf2(),
-                                observers=[Progress(), forces, pressure])
+    solver = NavierStokesSolver(case=case, time_params=TimeParameters(t0=0.0, dt=dt, T=END[variant]),
+                                scheme=TimeScheme.bdf2(), observers=[Progress(), forces, pressure])
     solver.run()
 
     history = {key: np.asarray(values) for key, values in (forces.history | pressure.history).items()}
-    os.makedirs(OUTPUT, exist_ok=True)
     np.savez(path, **history)
     return history
 
@@ -74,77 +81,52 @@ def key_values(variant, history):
     return {"C_D_max": history["C_D"][i], "t_C_D_max": history["t"][i],
             "C_L_max": history["C_L"][j], "t_C_L_max": history["t"][j], "dp_end": history["dp"][-1]}
 
-def plot_history(variant, history, reference, title, xlabel="Time $t$", zoom=None):
-    # C_D, C_L and dp over time, one panel each. zoom = {key: (ymin, ymax)} limits the y-axis of a panel.
-    fig, axes = plt.subplots(3, 1, figsize=(style.TEXT_WIDTH, 6), sharex=True, layout="constrained")
-    fig.suptitle(title, x=0.01, ha="left")
+def table(name, history):
+    variant, mesh, dt = RUNS[name]
+    lines = [f"DFG {variant}, cell sizes {mesh['h_cylinder']} to {mesh['h_outer']}, dt = 1/{round(1 / dt)}",
+             f"{'':>10}{'computed':>12}{'FeatFlow':>12}{'deviation [%]':>15}"]
+    for key, value in key_values(variant, history).items():
+        published = DFGCylinderCase.REFERENCE[variant][key]
+        lines.append(f"{key:>10}{value:>12.6f}{published:>12.6f}{100 * (value - published) / abs(published):>+15.2f}")
+    return "\n".join(lines) + "\n"
 
-    for ax, key in zip(axes, ("C_D", "C_L", "dp")):
-        ax.plot(reference["t"], reference[key], color=PUBLISHED, label="Published (FeatFlow)")
-        ax.plot(history["t"], history[key], color=SOLVER, linestyle=(0, (4, 2)), label="fenicsx_ns")
+def plot(name, history):
+    # C_D, C_L and dp over time against FeatFlow: the whole run for 2D-1 and 2D-3, one shedding period for 2D-2
+    variant, published, xlabel = RUNS[name][0], DFGCylinderCase.REFERENCE["2D-1"], "Time $t$"
+    if variant == "2D-1": # Steady: the published values are constants
+        reference = {"t": history["t"][[0, -1]]} | {key: [value] * 2 for key, value in published.items()}
+    else:
+        reference = load_reference(variant)
+    if variant == "2D-2":
+        (history, _), (reference, _) = last_cycle(history), last_cycle(reference)
+        xlabel = "Time since the minimum of $C_L$"
+
+    fig, axes = plt.subplots(3, 1, figsize=(style.TEXT_WIDTH, 5.5), sharex=True, layout="constrained")
+    for ax, key in zip(axes, LABELS):
+        ax.plot(reference["t"], reference[key], color=style.PUBLISHED, label="FeatFlow")
+        ax.plot(history["t"], history[key], color=style.SOLVER, linestyle=(0, (4, 2)), label="Our solver")
         ax.set_ylabel(LABELS[key])
-        if zoom and key in zoom:
-            ax.set_ylim(*zoom[key])
-
-    axes[0].legend(loc="lower right", ncols=2, bbox_to_anchor=(1, 1))
+        if variant == "2D-1": # Zoom in on the steady value, which cuts off the start-up
+            ends = published[key], history[key][-1]
+            ax.set_ylim(min(ends) - 0.1 * abs(ends[0]), max(ends) + 0.1 * abs(ends[0]))
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside upper right", ncols=2)
     axes[-1].set_xlabel(xlabel)
     axes[-1].set_xlim(history["t"][0], history["t"][-1])
-
-    style.save(fig, f"{OUTPUT}/cylinder_{variant}")
-    return fig
-
-def plot_deviation(values):
-    # Relative deviation from the published value of every compared quantity. values = {variant: key_values(...)}
-    rows = [(variant, key, value, DFGCylinderCase.REFERENCE[variant][key])
-            for variant, computed in values.items() for key, value in computed.items()]
-    deviation = [100 * (value - published) / abs(published) for _, _, value, published in rows]
-    y = -np.arange(len(rows))
-
-    fig, ax = plt.subplots(figsize=(style.TEXT_WIDTH, 0.32 * len(rows) + 1.0), layout="constrained")
-    fig.suptitle("Flow past a cylinder: deviation from the published values", x=0.01, ha="left")
-    ax.axvline(0, color=MUTED, linewidth=1)
-    ax.hlines(y, 0, deviation, color=SOLVER, linewidth=2)
-    ax.plot(deviation, y, "o", color=SOLVER, markersize=5)
-
-    reach = max(np.abs(deviation))
-    for yi, d, (_, _, value, published) in zip(y, deviation, rows):
-        ax.annotate(f"{d:+.2f} %   ({value:.4f} vs {published:.4f})", (max(d, 0), yi), xytext=(10, 0),
-                    textcoords="offset points", va="center", fontsize=7, color=MUTED)
-
-    ax.set_yticks(y, [f"{variant}   {LABELS[key]}" for variant, key, _, _ in rows])
-    ax.set_xlim(-1.15 * reach, 2.6 * reach)
-    ax.set_xlabel("Deviation from the published value [%]")
-    ax.grid(axis="y", visible=False)
-
-    style.save(fig, f"{OUTPUT}/cylinder_deviation")
-    return fig
+    fig.align_ylabels()
+    style.save(fig, f"{OUTPUT}/cylinder_{name}")
+    plt.close(fig)
 
 
 if __name__ == "__main__":
-    variants = sys.argv[1:] or ["2D-1", "2D-2", "2D-3"]
-    values = {}
+    names = sys.argv[1:] or REPORT
+    if unknown := [name for name in names if name not in RUNS]:
+        raise SystemExit(f"Unknown run {', '.join(unknown)}, expected one of {', '.join(RUNS)}")
+    os.makedirs(OUTPUT, exist_ok=True)
 
-    for variant in variants:
-        history = run(variant)
-        values[variant] = key_values(variant, history)
-        published = DFGCylinderCase.REFERENCE[variant]
-
-        if variant == "2D-1":
-            # Stationary flow: the published values are constants, and the start-up is cut off by the zoom
-            reference = {"t": history["t"][[0, -1]]} | {key: [published[key]] * 2 for key in ("C_D", "C_L", "dp")}
-            zoom = {key: (min(published[key], history[key][-1]) - 0.1 * abs(published[key]),
-                          max(published[key], history[key][-1]) + 0.1 * abs(published[key])) for key in ("C_D", "C_L", "dp")}
-            plot_history(variant, history, reference, "DFG 2D-1 (Re = 20, stationary): approach to the steady state", zoom=zoom)
-        elif variant == "2D-2":
-            cycle, _ = last_cycle(history)
-            reference, _ = last_cycle(load_reference(variant))
-            plot_history(variant, cycle, reference, "DFG 2D-2 (Re = 100, periodic): one vortex shedding cycle",
-                         xlabel="Time since the minimum of $C_L$")
-        else:
-            plot_history(variant, history, load_reference(variant), "DFG 2D-3 (Re = 100, inflow $\\propto \\sin(\\pi t / 8)$)")
-
-        print(variant)
-        for key, value in values[variant].items():
-            print(f"  {key:>10}: {value:12.6f}   published {published[key]:12.6f}")
-
-    plot_deviation(values)
+    for name in names:
+        history = run(name)
+        plot(name, history)
+        text = table(name, history)
+        with open(f"{OUTPUT}/cylinder_{name}.txt", "w") as f:
+            f.write(text)
+        print("\n" + text, flush=True)

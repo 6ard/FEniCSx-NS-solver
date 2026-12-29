@@ -11,3 +11,6 @@ output_*/
 *.json
 *.pdf
 *.txt
+
+# The small result files of the runs in the report are kept
+!saved_results/**
